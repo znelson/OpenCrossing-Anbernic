@@ -93,7 +93,12 @@ Developed on the **RG-34XX SP**; every H700 Anbernic shares the same chip
 
 Trying an untested one? Report the result (working or not) in an issue with
 `ports/ac-gc/log.txt` attached. Non-H700 devices (older RG35XX models,
-RK3566, etc.) are **not** expected to work.
+RK3566, etc.) are **not** expected to work with the release zips (32-bit ARM).
+
+**RG353V / RK3566 owners:** an experimental **64-bit (aarch64) build** now
+runs on the RG353V under ArkOS — device-verified through gameplay and
+save/load. See [docs/rg353v_arm64_support.md](docs/rg353v_arm64_support.md)
+for what it took, how to build it, and its current status.
 
 ## FAQ
 
