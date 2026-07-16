@@ -34,13 +34,13 @@ int           g_pc_render_h = PC_SCREEN_HEIGHT;
 int           g_pc_scale_mode = 0;
 
 /* exe image range -- used by seg2k0 to distinguish pointers from segment addresses */
-unsigned int pc_image_base = 0;
-unsigned int pc_image_end  = 0;
+uintptr_t pc_image_base = 0;
+uintptr_t pc_image_end  = 0;
 
 static jmp_buf* pc_active_jmpbuf = NULL;
-static volatile unsigned int pc_last_crash_addr = 0;
+static volatile uintptr_t pc_last_crash_addr = 0;
 
-static volatile unsigned int pc_last_crash_data_addr = 0;
+static volatile uintptr_t pc_last_crash_data_addr = 0;
 
 #ifdef _WIN32
 /* longjmp from VEH is technically UB, but works on x86 MinGW (no SEH to corrupt).
@@ -52,9 +52,9 @@ static LONG WINAPI pc_veh_handler(PEXCEPTION_POINTERS ep) {
          code == EXCEPTION_ILLEGAL_INSTRUCTION ||
          code == EXCEPTION_INT_DIVIDE_BY_ZERO ||
          code == EXCEPTION_PRIV_INSTRUCTION)) {
-        pc_last_crash_addr = (unsigned int)(uintptr_t)ep->ExceptionRecord->ExceptionAddress;
+        pc_last_crash_addr = (uintptr_t)ep->ExceptionRecord->ExceptionAddress;
         if (code == EXCEPTION_ACCESS_VIOLATION)
-            pc_last_crash_data_addr = (unsigned int)(uintptr_t)ep->ExceptionRecord->ExceptionInformation[1];
+            pc_last_crash_data_addr = (uintptr_t)ep->ExceptionRecord->ExceptionInformation[1];
         else
             pc_last_crash_data_addr = 0;
         jmp_buf* buf = pc_active_jmpbuf;
@@ -70,9 +70,9 @@ static LONG WINAPI pc_veh_handler(PEXCEPTION_POINTERS ep) {
 static void pc_signal_handler(int sig, siginfo_t* info, void* ucontext) {
     (void)ucontext;
     if (pc_active_jmpbuf != NULL) {
-        pc_last_crash_addr = (unsigned int)(uintptr_t)info->si_addr;
+        pc_last_crash_addr = (uintptr_t)info->si_addr;
         pc_last_crash_data_addr = (sig == SIGSEGV || sig == SIGBUS) ?
-            (unsigned int)(uintptr_t)info->si_addr : 0;
+            (uintptr_t)info->si_addr : 0;
         jmp_buf* buf = pc_active_jmpbuf;
         pc_active_jmpbuf = NULL;
         /* Unblock this signal so future crashes can be caught */
@@ -87,7 +87,7 @@ static void pc_signal_handler(int sig, siginfo_t* info, void* ucontext) {
 }
 #endif
 
-unsigned int pc_crash_get_data_addr(void) {
+uintptr_t pc_crash_get_data_addr(void) {
     return pc_last_crash_data_addr;
 }
 
@@ -120,7 +120,7 @@ jmp_buf* pc_crash_get_jmpbuf(void) {
     return pc_active_jmpbuf;
 }
 
-unsigned int pc_crash_get_addr(void) {
+uintptr_t pc_crash_get_addr(void) {
     return pc_last_crash_addr;
 }
 
@@ -482,20 +482,25 @@ int main(int argc, char* argv[]) {
         HMODULE exe = GetModuleHandle(NULL);
         IMAGE_DOS_HEADER* dos = (IMAGE_DOS_HEADER*)exe;
         IMAGE_NT_HEADERS* nt = (IMAGE_NT_HEADERS*)((char*)exe + dos->e_lfanew);
-        pc_image_base = (unsigned int)(uintptr_t)exe;
+        pc_image_base = (uintptr_t)exe;
         pc_image_end = pc_image_base + nt->OptionalHeader.SizeOfImage;
     }
 #else
     {
         Dl_info dl;
         if (dladdr((void*)main, &dl) && dl.dli_fbase) {
-            pc_image_base = (unsigned int)(uintptr_t)dl.dli_fbase;
+            pc_image_base = (uintptr_t)dl.dli_fbase;
+#if UINTPTR_MAX > 0xFFFFFFFFu
+            Elf64_Ehdr* ehdr = (Elf64_Ehdr*)dl.dli_fbase;
+            Elf64_Phdr* phdr = (Elf64_Phdr*)((char*)dl.dli_fbase + ehdr->e_phoff);
+#else
             Elf32_Ehdr* ehdr = (Elf32_Ehdr*)dl.dli_fbase;
             Elf32_Phdr* phdr = (Elf32_Phdr*)((char*)dl.dli_fbase + ehdr->e_phoff);
-            unsigned int max_end = 0;
+#endif
+            uintptr_t max_end = 0;
             for (int i = 0; i < ehdr->e_phnum; i++) {
                 if (phdr[i].p_type == PT_LOAD) {
-                    unsigned int seg_end = phdr[i].p_vaddr + phdr[i].p_memsz;
+                    uintptr_t seg_end = phdr[i].p_vaddr + phdr[i].p_memsz;
                     if (seg_end > max_end) max_end = seg_end;
                 }
             }
@@ -508,7 +513,7 @@ int main(int argc, char* argv[]) {
         }
     }
 #endif
-    printf("[PC] Image range: 0x%08X - 0x%08X\n", pc_image_base, pc_image_end);
+    printf("[PC] Image range: 0x%08lX - 0x%08lX\n", (unsigned long)pc_image_base, (unsigned long)pc_image_end);
 
     SDL_SetMainReady();
     pc_settings_load();

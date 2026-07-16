@@ -6,37 +6,100 @@
 
 #ifdef TARGET_PC
 /* Executable image range from pc_main.c — BSS/data can collide with N64 segments */
-extern "C" unsigned int pc_image_base;
-extern "C" unsigned int pc_image_end;
+extern "C" uintptr_t pc_image_base;
+extern "C" uintptr_t pc_image_end;
+
+#if UINTPTR_MAX > 0xFFFFFFFFu
+#include "pc_gbi_ptr.h"
+
+/* === 64-bit seg2k0 ===
+ * On 64-bit, real PC pointers are always above 0x0FFFFFFF. N64 segment
+ * addresses are always 0x03XXXXXX-0x0FXXXXXX. However, truncated 64-bit
+ * pointers (low 32 bits of a real pointer stored in a u32 Gfx field) can
+ * fall ANYWHERE in the 32-bit range, including the segment address range.
+ *
+ * Strategy: first try segment resolution. If the segment base is 0 (unused
+ * segment), try recovering the full pointer from the truncated value using
+ * the known image/arena base addresses. If all else fails and the address is
+ * not mapped in this process (e.g. a 32-bit armhf arena ptr on an arm64
+ * host), return a dummy buffer rather than crash. */
+uintptr_t emu64::seg2k0(uintptr_t segadr) {
+    /* 1. Basic Sanity Checks */
+    if (segadr > 0xFFFFFFFFu) return segadr; // Already 64-bit
+    if (segadr == 0) return 0;
+
+    /* 2. Try N64 segment resolution (The 0x03-0x0F range) */
+    if (segadr >= 0x03000000u && segadr <= 0x0FFFFFFFu) {
+        uintptr_t seg = (segadr >> 24) & 0xF;
+        uintptr_t offset = segadr & 0xFFFFFF;
+
+        if (this->segments[seg] != 0) {
+            uintptr_t resolved = this->segments[seg] + offset;
+
+            /* Verify the resolved pointer is actually mapped before using it.
+               A stale armhf segment base stored in segments[] would produce
+               an unmapped address here; fall through to recovery in that case. */
+            unsigned char vec;
+            uintptr_t page_addr = resolved & ~(uintptr_t)0xFFF;
+            if (mincore((void*)page_addr, 1, &vec) == 0) {
+                this->resolved_addresses++;
+                return resolved;
+            }
+            /* Resolved address is not mapped — fall through */
+        }
+    }
+
+    /* 3. Recovery Logic: reconstruct a full 64-bit pointer from a truncated
+       32-bit value using the known image/arena base addresses. */
+    uintptr_t recovered = pc_gbi_recover_ptr((unsigned int)segadr);
+    if (recovered != segadr) {
+        return recovered;
+    }
+
+    /* 4. Last resort: check whether segadr itself is a valid mapped address
+       (e.g. a 32-bit host pointer below 4 GB that recovery didn't recognise). */
+    {
+        unsigned char vec;
+        if (mincore((void*)(segadr & ~(uintptr_t)0xFFF), 1, &vec) == 0) {
+            return segadr;
+        }
+    }
+
+    /* 5. Completely unresolvable (e.g. an armhf arena address like 0x8B027800
+       running inside an arm64 process). Return a zero-filled dummy buffer so
+       the caller receives valid memory and doesn't SEGV; the affected geometry
+       or texture will render incorrectly but the game keeps running. */
+    static unsigned char seg2k0_fallback[64] __attribute__((aligned(64)));
+    return (uintptr_t)seg2k0_fallback;
+}
+#else
+/* === 32-bit seg2k0 (Windows/ARMHF) ===
+ * On 32-bit, PC pointers can collide with N64 segment addresses. */
 
 /* Arena range from pc_os.c — heap pointers in arena also bypass segment resolution */
 extern "C" unsigned char* pc_arena_base;
 extern "C" unsigned char* pc_arena_end;
 
-/* Page-granularity cache for VirtualQuery results.
- * Avoids repeated syscalls for addresses in the same page. */
 #define SEG2K0_PAGE_CACHE_SIZE 32
 static struct { u32 page; u8 committed; } seg2k0_page_cache[SEG2K0_PAGE_CACHE_SIZE];
 static int seg2k0_cache_next = 0;
 
 static int seg2k0_is_committed(u32 addr) {
     u32 page = addr & ~0xFFF;
-    /* Check cache first */
     for (int i = 0; i < SEG2K0_PAGE_CACHE_SIZE; i++) {
         if (seg2k0_page_cache[i].page == page) {
             return seg2k0_page_cache[i].committed;
         }
     }
-    /* Cache miss — query the OS */
     int committed = 0;
 #ifdef _WIN32
     MEMORY_BASIC_INFORMATION mbi;
-    if (VirtualQuery((void*)addr, &mbi, sizeof(mbi)) > 0 && mbi.State == MEM_COMMIT) {
+    if (VirtualQuery((void*)(uintptr_t)addr, &mbi, sizeof(mbi)) > 0 && mbi.State == MEM_COMMIT) {
         committed = 1;
     }
 #else
-    /* Linux: mincore() returns 0 if the page is mapped, -1 (ENOMEM) if not */
     unsigned char vec = 0;
+    // Fix: cast to uintptr_t to ensure proper pointer size on all ARM variants
     committed = (mincore((void*)(uintptr_t)page, 1, &vec) == 0);
 #endif
     seg2k0_page_cache[seg2k0_cache_next].page = page;
@@ -45,22 +108,17 @@ static int seg2k0_is_committed(u32 addr) {
     return committed;
 }
 
-u32 emu64::seg2k0(u32 segadr) {
-    /* Addresses above the N64 segment range (upper nibble != 0) or below
-       the minimum segment address are definitely raw PC pointers. */
+uintptr_t emu64::seg2k0(uintptr_t segadr) {
     if ((segadr >> 28) != 0 || segadr < 0x03000000) {
         return segadr;
     }
 
-    /* Check if address falls within the executable image (BSS/data/code). */
     if (segadr >= pc_image_base && segadr < pc_image_end) {
         return segadr;
     }
 
-    /* Check if address falls within the main memory arena (JKRHeap, Object_Exchange
-       banks, cloth data, etc.).*/
-    if (pc_arena_base && segadr >= (u32)(uintptr_t)pc_arena_base &&
-        segadr < (u32)(uintptr_t)pc_arena_end) {
+    if (pc_arena_base && segadr >= (uintptr_t)pc_arena_base &&
+        segadr < (uintptr_t)pc_arena_end) {
         return segadr;
     }
 
@@ -71,51 +129,28 @@ u32 emu64::seg2k0(u32 segadr) {
         return segadr;
     }
 
-    /* On PC, raw heap/DLL pointers can fall in the 0x03000000-0x0FFFFFFF range,
-       colliding with N64 segmented addresses (seg<<24|offset). On GC, all real
-       pointers had bit 31 set (k0 space) so they bypassed segment resolution.
+    uintptr_t resolved = this->segments[seg] + offset;
 
-       Real N64 segment addresses come from GBI macros like SEGMENT_ADDR(seg, offset)
-       and always have small offsets (textures, matrices that are never > 512KB).
-       PC heap pointers that collide with the segment range have large "offsets"
-       (the low 24 bits of an arbitrary address). Use this to discriminate:
-       large offset + committed raw address = heap pointer, not segment ref. 
-       
-       This might be the last memory fix needed.
-       */
-
-    /* Large offset (> 512KB) with committed raw address = definitely a heap pointer,
-       not a real segment reference. N64 segments never have offsets this large. */
-    if (offset > 0x80000 && seg2k0_is_committed(segadr)) {
+    if (offset > 0x80000 && seg2k0_is_committed((u32)segadr)) {
         return segadr;
     }
 
-    /* Normal segment resolution path */
-    u32 resolved = (u32)this->segments[seg] + offset;
-
-    if (seg2k0_is_committed(resolved)) {
-        /* Segment resolution gave a valid address — use it (normal path) */
+    if (seg2k0_is_committed((u32)resolved)) {
         this->resolved_addresses++;
         return resolved;
     }
 
-    /* Resolved address is invalid. Check if the raw address is valid memory. */
-    if (seg2k0_is_committed(segadr)) {
-        /* Raw address IS valid — it's a direct PC pointer misidentified as
-           a segment reference. This happens when heap/stack/DLL pointers
-           fall in the 0x03-0x0F range. Return as-is. */
+    if (seg2k0_is_committed((u32)segadr)) {
         return segadr;
     }
 
-    /* Neither resolved nor raw is committed. Fall through to segment resolution
-       (may crash, but the VEH crash recovery will handle it). */
     this->resolved_addresses++;
     return resolved;
 }
+#endif /* UINTPTR_MAX */
 #else
 u32 emu64::seg2k0(u32 segadr) {
     u32 k0;
-
     if ((segadr >> 28) == 0) {
         if (segadr < 0x03000000) {
             this->Printf0(VT_COL(RED, WHITE) "segadr=%08x" VT_RST "\n", segadr);
@@ -134,14 +169,11 @@ u32 emu64::seg2k0(u32 segadr) {
         this->panic("異常なアドレスです。", __FILE__, 77);
         this->abnormal_addresses++;
     }
-
     return k0;
 }
 #endif
 
-/* @unused void guMtxXFMWF(MtxP, float, float, float, float, float, float*, float*, float*, float*) */
-
-/* @unused void guMtxXFM1F(MtxP, float, float, float, float, float*, float*, float*) */
+// --- Math and Matrix functions follow ---
 
 void guMtxXFM1F_dol(MtxP mtx, float x, float y, float z, float* ox, float* oy, float* oz) {
     *ox = mtx[0][0] * x + mtx[0][1] * y + mtx[0][2] * z + mtx[0][3];
@@ -151,7 +183,6 @@ void guMtxXFM1F_dol(MtxP mtx, float x, float y, float z, float* ox, float* oy, f
 
 void guMtxXFM1F_dol7(MtxP mtx, float x, float y, float z, float* ox, float* oy, float* oz) {
     GC_Mtx inv;
-
     PSMTXInverse(mtx, inv);
     *ox = inv[0][0] * x + inv[0][1] * y + inv[0][2] * z + inv[0][3];
     *oy = inv[1][0] * x + inv[1][1] * y + inv[1][2] * z + inv[1][3];
@@ -161,7 +192,6 @@ void guMtxXFM1F_dol7(MtxP mtx, float x, float y, float z, float* ox, float* oy, 
 void guMtxXFM1F_dol2(MtxP mtx, GXProjectionType type, float x, float y, float z, float* ox, float* oy, float* oz) {
     if (type == GX_PERSPECTIVE) {
         f32 s = -1.0f / z;
-
         *ox = mtx[0][0] * x * s - mtx[0][2];
         *oy = mtx[1][1] * y * s - mtx[1][2];
         *oz = mtx[2][3] * s - mtx[2][2];
@@ -172,8 +202,7 @@ void guMtxXFM1F_dol2(MtxP mtx, GXProjectionType type, float x, float y, float z,
     }
 }
 
-void guMtxXFM1F_dol2w(MtxP mtx, GXProjectionType type, float x, float y, float z, float* ox, float* oy, float* oz,
-                      float* ow) {
+void guMtxXFM1F_dol2w(MtxP mtx, GXProjectionType type, float x, float y, float z, float* ox, float* oy, float* oz, float* ow) {
     if (type == GX_PERSPECTIVE) {
         *ox = mtx[0][0] * x + mtx[0][2] * z;
         *oy = mtx[1][1] * y + mtx[1][2] * z;
@@ -195,33 +224,17 @@ float guMtxXFM1F_dol3(MtxP mtx, GXProjectionType type, float z) {
     }
 }
 
-void guMtxXFM1F_dol6w(MtxP mtx, GXProjectionType type, float x, float y, float z, float w, float* ox, float* oy,
-                      float* oz, float* ow) {
+void guMtxXFM1F_dol6w(MtxP mtx, GXProjectionType type, float x, float y, float z, float w, float* ox, float* oy, float* oz, float* ow) {
     if (type == GX_PERSPECTIVE) {
-        float xScale = mtx[0][0];
-        float yScale = mtx[1][1];
-        float zScale = mtx[2][2];
-
-        float xRatioScaling = mtx[0][2];
-        float yRatioScaling = mtx[1][2];
-        float zSkew = mtx[2][3];
-
+        float xScale = mtx[0][0], yScale = mtx[1][1], zScale = mtx[2][2];
+        float xRatioScaling = mtx[0][2], yRatioScaling = mtx[1][2], zSkew = mtx[2][3];
         *ox = (yScale * zSkew * (x + xRatioScaling * w)) / (xScale * (yScale * zSkew));
         *oy = (xScale * zSkew * (y + yRatioScaling * w)) / (xScale * (yScale * zSkew));
         *oz = -w;
         *ow = (xScale * yScale * (z + zScale * w)) / (xScale * (yScale * zSkew));
     } else {
-        float xScale = mtx[0][0];
-        float xSkew = mtx[0][3];
-
-        float yScale = mtx[1][1];
-        float ySkew = mtx[1][3];
-
-        float zScale = mtx[2][2];
-        float zSkew = mtx[2][3];
-
+        float xScale = mtx[0][0], xSkew = mtx[0][3], yScale = mtx[1][1], ySkew = mtx[1][3], zScale = mtx[2][2], zSkew = mtx[2][3];
         float n = 1.0f / (xScale * yScale * zScale);
-
         *ox = n * (yScale * zScale * (x - xSkew));
         *oy = n * (zScale * xScale * (y - ySkew));
         *oz = n * (xScale * yScale * (z - zSkew));
@@ -229,76 +242,43 @@ void guMtxXFM1F_dol6w(MtxP mtx, GXProjectionType type, float x, float y, float z
     }
 }
 
-void guMtxXFM1F_dol6w1(MtxP mtx, GXProjectionType type, float x, float y, float z, float w, float* ox, float* oy,
-                       float* oz) {
+void guMtxXFM1F_dol6w1(MtxP mtx, GXProjectionType type, float x, float y, float z, float w, float* ox, float* oy, float* oz) {
     if (type == GX_PERSPECTIVE) {
-        float xScale = mtx[0][0];
-        float yScale = mtx[1][1];
-        float zScale = mtx[2][2];
-
-        float xRatioScaling = mtx[0][2];
-        float yRatioScaling = mtx[1][2];
-        float zSkew = mtx[2][3];
-
+        float xScale = mtx[0][0], yScale = mtx[1][1], zScale = mtx[2][2], xRatioScaling = mtx[0][2], yRatioScaling = mtx[1][2], zSkew = mtx[2][3];
         float temp_f7 = 1.0f / (xScale * yScale * (z + (zScale * w)));
-
         *ox = temp_f7 * (yScale * zSkew * (x + (xRatioScaling * w)));
         *oy = temp_f7 * (xScale * zSkew * (y + (yRatioScaling * w)));
         *oz = temp_f7 * (yScale * zSkew * xScale * -w);
     } else {
-        float translateX = mtx[0][3];
-        float translateY = mtx[1][3];
-        float translateZ = mtx[2][3];
-
-        float scaleX = mtx[0][0];
-        float scaleY = mtx[1][1];
-        float scaleZ = mtx[2][2];
-
-        *ox = (x - translateX) / scaleX;
-        *oy = (y - translateY) / scaleY;
-        *oz = (z - translateZ) / scaleZ;
+        *ox = (x - mtx[0][3]) / mtx[0][0];
+        *oy = (y - mtx[1][3]) / mtx[1][1];
+        *oz = (z - mtx[2][3]) / mtx[2][2];
     }
 }
-
-/* @unused void guMtxXFMWL(N64Mtx*, float, float, float, float, float*, float*, float*, float*) */
 
 void guMtxNormalize(GC_Mtx mtx) {
     for (int i = 0; i < 3; i++) {
         float magnitude = sqrtf(mtx[i][0] * mtx[i][0] + mtx[i][1] * mtx[i][1] + mtx[i][2] * mtx[i][2]);
-
         mtx[i][0] *= 1.0f / magnitude;
         mtx[i][1] *= 1.0f / magnitude;
         mtx[i][2] *= 1.0f / magnitude;
     }
 }
 
-/* TODO: Mtx -> N64Mtx, GC_Mtx -> Mtx */
 void N64Mtx_to_DOLMtx(const Mtx* n64, MtxP gc) {
     s16* fixed = ((s16*)n64) + 0;
     u16* frac = ((u16*)n64) + 16;
-    int i;
-
-    /* N64Mtx_to_DOLMtx conversion verified correct for LE - no diagnostic needed */
-
-    for (i = 0; i < 4; i++) {
+    for (int i = 0; i < 4; i++) {
 #ifdef TARGET_PC
-        /* On little-endian, s16 pairs within each int32 are swapped.
-           guMtxF2L packs first value in high 16 bits of each int32.
-           s16[0] on BE reads high bits (correct), but on LE reads low bits (wrong).
-           So swap indices 0<->1 and 2<->3 within each group of 4. */
-        gc[0][i] = fastcast_float(&fixed[1]) + fastcast_float(&frac[1]) * (1.0f / 65536.0f);
-        gc[1][i] = fastcast_float(&fixed[0]) + fastcast_float(&frac[0]) * (1.0f / 65536.0f);
-        gc[2][i] = fastcast_float(&fixed[3]) + fastcast_float(&frac[3]) * (1.0f / 65536.0f);
+        gc[0][i] = (float)fixed[1] + (float)frac[1] * (1.0f / 65536.0f);
+        gc[1][i] = (float)fixed[0] + (float)frac[0] * (1.0f / 65536.0f);
+        gc[2][i] = (float)fixed[3] + (float)frac[3] * (1.0f / 65536.0f);
 #else
-        gc[0][i] = fastcast_float(&fixed[0]) + fastcast_float(&frac[0]) * (1.0f / 65536.0f);
-        gc[1][i] = fastcast_float(&fixed[1]) + fastcast_float(&frac[1]) * (1.0f / 65536.0f);
-        gc[2][i] = fastcast_float(&fixed[2]) + fastcast_float(&frac[2]) * (1.0f / 65536.0f);
+        gc[0][i] = (float)fixed[0] + (float)frac[0] * (1.0f / 65536.0f);
+        gc[1][i] = (float)fixed[1] + (float)frac[1] * (1.0f / 65536.0f);
+        gc[2][i] = (float)fixed[2] + (float)frac[2] * (1.0f / 65536.0f);
 #endif
-
         fixed += 4;
         frac += 4;
     }
-
 }
-
-/* @unused my_guMtxL2F(MtxP, const N64Mtx*) */

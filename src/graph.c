@@ -149,6 +149,7 @@ static void graph_task_set00(GRAPH* this) {
 #ifdef TARGET_PC
             {
                 extern int pc_emu64_frame_cmds, pc_emu64_frame_tri_cmds, pc_emu64_frame_vtx_cmds;
+                extern int pc_emu64_frame_dl_cmds, pc_emu64_frame_crashes;
                 extern int pc_gx_draw_call_count;
                 PC_DIAG(5, "emu64 stats: cmds=%d tri=%d vtx=%d gl_draws=%d\n",
                         pc_emu64_frame_cmds, pc_emu64_frame_tri_cmds, pc_emu64_frame_vtx_cmds,
@@ -349,8 +350,8 @@ static void graph_main(GRAPH* this, GAME* game) {
             static jmp_buf audio_jmpbuf;
             pc_crash_set_jmpbuf(&audio_jmpbuf);
             if (setjmp(audio_jmpbuf) != 0) {
-                fprintf(stderr, "[PC] CRASH in sAdo_GameFrame! addr=0x%08X data=0x%08X\n",
-                       pc_crash_get_addr(), pc_crash_get_data_addr());
+                fprintf(stderr, "[PC] CRASH in sAdo_GameFrame! addr=0x%08lX data=0x%08lX\n",
+                       (unsigned long)pc_crash_get_addr(), (unsigned long)pc_crash_get_data_addr());
             } else {
                 PC_PROF("sAdo_frame", 0, sAdo_GameFrame());
             }

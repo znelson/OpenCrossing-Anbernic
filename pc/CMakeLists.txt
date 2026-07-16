@@ -37,13 +37,27 @@ option(PC_USE_GLES "Use OpenGL ES 3.2 instead of OpenGL 3.3" OFF)
 # =============================================================================
 # 32-bit enforcement (required: JSystem casts pointers to u32)
 # =============================================================================
-if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+# ILP32 (armhf) is the release target. 64-bit builds exist as dev/test tiers
+# (macOS tier 1, Linux arm64 GLES tier 2) and for aarch64-only CFWs
+# (e.g. RK3566/RG353V) — they need GCC (see the Clang check further down)
+# and must be requested explicitly so nobody ships one by accident.
+option(PC_ALLOW_64BIT "Allow 64-bit builds (dev/test tiers + aarch64 devices)" OFF)
+if(CMAKE_SIZEOF_VOID_P EQUAL 8 AND NOT PC_ALLOW_64BIT)
     message(FATAL_ERROR
-        "This project MUST be built as 32-bit (pointer-to-u32 casts in JSystem).\n"
+        "This project builds 32-bit by default (pointer-to-u32 casts in JSystem).\n"
         "  Windows/MSYS2: Use the MINGW32 shell (not MINGW64)\n"
         "  Linux: Use a 32-bit toolchain, e.g.:\n"
         "    cmake .. -DCMAKE_C_COMPILER=i686-linux-gnu-gcc -DCMAKE_CXX_COMPILER=i686-linux-gnu-g++\n"
-        "    OR: cmake .. -DCMAKE_TOOLCHAIN_FILE=../cmake/Toolchain-linux32.cmake")
+        "    OR: cmake .. -DCMAKE_TOOLCHAIN_FILE=../cmake/Toolchain-linux32.cmake\n"
+        "  For a 64-bit dev/aarch64 build (GCC only): -DPC_ALLOW_64BIT=ON")
+endif()
+if(PC_ALLOW_64BIT)
+    # pc_platform.h has a matching UINTPTR_MAX guard keyed on this define.
+    add_compile_definitions(PC_ALLOW_64BIT)
+    # Decomp-side original-game bug fixes (buffer overflows etc.). Upstream's
+    # arm64 branch enables these for 64-bit, where larger structs make the
+    # overflows fatal. Kept OFF for 32-bit so armhf output is unchanged.
+    add_compile_definitions(BUGFIXES)
 endif()
 
 # Allow mixed C/C++ linkage

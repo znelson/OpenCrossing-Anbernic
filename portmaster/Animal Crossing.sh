@@ -52,7 +52,10 @@ export LD_LIBRARY_PATH="/usr/lib32:$GAMEDIR/libs.${DEVICE_ARCH}:$LD_LIBRARY_PATH
 # explicitly or pw_loop_new fails with "can't make support.system handle".
 [ -d /usr/lib32/spa-0.2 ] && export SPA_PLUGIN_DIR=/usr/lib32/spa-0.2
 [ -d /usr/lib32/pipewire-0.3 ] && export PIPEWIRE_MODULE_DIR=/usr/lib32/pipewire-0.3
-export SDL_AUDIODRIVER=pipewire,alsa,dsp
+# Driver fallback chain: muOS matches pipewire first; ArkOS/ROCKNIX-class
+# CFWs fall through to pulseaudio/alsa (their ALSA is not routed through a
+# broken 32-bit pw plugin, unlike muOS — see kb/device.md).
+export SDL_AUDIODRIVER=pipewire,pulseaudio,alsa,dsp
 
 # Audio diagnostics for log.txt while we chase the silence bug
 echo "--- audio diag ---"
@@ -63,8 +66,11 @@ echo "--- end diag ---"
 export SDL_GAMECONTROLLERCONFIG="$sdl_controllerconfig"
 chmod +x "$GAMEDIR/AnimalCrossing"
 
-$GPTOKEYB "AnimalCrossing" &
-pm_platform_helper "$GAMEDIR/AnimalCrossing"
+# Older PortMaster runtimes (e.g. ArkOS) don't define these helpers — guard
+# each so the game still launches without them.
+[ -n "$GPTOKEYB" ] && $GPTOKEYB "AnimalCrossing" &
+command -v pm_platform_helper >/dev/null 2>&1 && pm_platform_helper "$GAMEDIR/AnimalCrossing"
 ./AnimalCrossing
 
-pm_finish
+command -v pm_finish >/dev/null 2>&1 && pm_finish
+exit 0

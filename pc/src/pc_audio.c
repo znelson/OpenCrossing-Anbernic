@@ -9,8 +9,13 @@
  * so OS preemption of the game thread doesn't cause audio dropouts.
  */
 #include "pc_platform.h"
+#include "pc_audio_ptr.h"
 #include "pc_settings.h"
 #include "jaudio_NES/audiothread.h"
+
+#if UINTPTR_MAX > 0xFFFFFFFFu
+uintptr_t pc_audio_ptr_base = 0;
+#endif
 
 #define PC_AUDIO_SAMPLE_RATE 32000
 
@@ -37,6 +42,7 @@ static SDL_atomic_t audio_thread_running;
 
 static int pc_audio_producer_func(void* data) {
     (void)data;
+
     while (SDL_AtomicGet(&audio_thread_running)) {
         int fill = pc_audio_get_buffer_fill();
         if (fill < AUDIO_PRODUCE_THRESHOLD) {
@@ -127,8 +133,8 @@ void AIInit(u8* stack) {
     }
 }
 
-void AIInitDMA(u32 addr, u32 size) {
-    s16* src = (s16*)(uintptr_t)addr;
+void AIInitDMA(uintptr_t addr, u32 size) {
+    s16* src = (s16*)addr;
     u32 n_samples = size / sizeof(s16);
     n_samples &= ~1u; /* whole stereo frames */
 

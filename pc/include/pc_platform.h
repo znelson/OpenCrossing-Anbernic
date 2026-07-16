@@ -2,10 +2,13 @@
 #ifndef PC_PLATFORM_H
 #define PC_PLATFORM_H
 
-/* 32-bit required: decomp code (JSystem, emu64) casts pointers to u32 */
+/* 32-bit required: decomp code (JSystem, emu64) casts pointers to u32.
+ * 64-bit builds are dev/test tiers (macOS, Linux arm64 GLES) and targets for
+ * aarch64-only CFWs (RK3566/RG353V) — opt in with -DPC_ALLOW_64BIT=ON, which
+ * defines PC_ALLOW_64BIT here. */
 #include <stdint.h>
-#if UINTPTR_MAX != 0xFFFFFFFFu
-#error "This project must be compiled as 32-bit (pointer size != 4 bytes)"
+#if UINTPTR_MAX != 0xFFFFFFFFu && !defined(PC_ALLOW_64BIT)
+#error "This project must be compiled as 32-bit (pointer size != 4 bytes); pass -DPC_ALLOW_64BIT=ON for a 64-bit dev/aarch64 build"
 #endif
 
 #define SDL_MAIN_HANDLED
@@ -33,7 +36,12 @@
 #define PC_SCREEN_HEIGHT  PC_GC_HEIGHT
 #define PC_WINDOW_TITLE   "Animal Crossing"
 
+#if UINTPTR_MAX > 0xFFFFFFFFu
+/* 64-bit: structs with pointer fields are larger, need more arena space */
+#define PC_MAIN_MEMORY_SIZE   (48 * 1024 * 1024)
+#else
 #define PC_MAIN_MEMORY_SIZE   (24 * 1024 * 1024)
+#endif
 #define PC_ARAM_SIZE          (16 * 1024 * 1024)
 #define PC_FIFO_SIZE          (256 * 1024)
 
@@ -128,12 +136,12 @@ int  pc_platform_poll_events(void);
 void pc_crash_protection_init(void);
 void pc_crash_set_jmpbuf(jmp_buf* buf);  /* NULL to disable */
 jmp_buf* pc_crash_get_jmpbuf(void);
-unsigned int pc_crash_get_addr(void);
-unsigned int pc_crash_get_data_addr(void);
+uintptr_t pc_crash_get_addr(void);
+uintptr_t pc_crash_get_data_addr(void);
 
 /* EXE image range for seg2k0 pointer disambiguation (vs N64 segment addresses) */
-extern unsigned int pc_image_base;
-extern unsigned int pc_image_end;
+extern uintptr_t pc_image_base;
+extern uintptr_t pc_image_end;
 
 /* --- Model viewer --- */
 extern int g_pc_model_viewer;

@@ -11,9 +11,10 @@
 #ifdef TARGET_PC
 #include <stdio.h>
 #include <setjmp.h>
+#include <stdint.h>
 extern void pc_crash_set_jmpbuf(jmp_buf* buf);
 extern jmp_buf* pc_crash_get_jmpbuf(void);
-extern unsigned int pc_crash_get_addr(void);
+extern uintptr_t pc_crash_get_addr(void);
 #endif
 
 static Banti_c banti;
@@ -315,8 +316,8 @@ extern void banti_move(GAME_PLAY* play) {
     if (setjmp(banti_jmpbuf) != 0) {
         /* Crashed inside banti_move — disable permanently */
         banti_disabled = 1;
-        fprintf(stderr, "[banti] CRASH at subpoint=%d addr=0x%08X — disabling clock overlay\n",
-               banti_subpoint, pc_crash_get_addr());
+        fprintf(stderr, "[banti] CRASH at subpoint=%d addr=0x%08lX — disabling clock overlay\n",
+               banti_subpoint, (unsigned long)pc_crash_get_addr());
         fprintf(stderr, "[banti] play=%p pa=%p banti=%p\n",
                (void*)play,
                (void*)play->actor_info.list[ACTOR_PART_PLAYER].actor,
